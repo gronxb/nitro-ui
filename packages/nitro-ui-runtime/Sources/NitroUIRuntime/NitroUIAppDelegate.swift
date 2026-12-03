@@ -4,7 +4,17 @@ public import UIKit
 /// Runs the app's JavaScript and reloads it in a new runtime.
 open class NitroUIAppDelegate: UIResponder, UIApplicationDelegate, @MainActor RuntimeReloadableAppDelegate {
   public static var devLoader: (any DevLoader)?
+
+  /// Posted on the main thread when a Release bundle throws while it starts, before the app
+  /// stops. The object is the app delegate. The user info holds the bundle under `NSURLErrorKey`
+  /// and the error under `NSUnderlyingErrorKey`, and the failed runtime is already released.
+  /// Calling `reloadRuntime()` while this is posted starts a new runtime instead of stopping.
+  /// The raw name "NitroUIRuntimeDidFailToStart" is stable for observers that don't link this module.
+  nonisolated public static let runtimeDidFailToStartNotification = Notification.Name("NitroUIRuntimeDidFailToStart")
+
   private lazy var runtime = JSRuntime()
+  private var isReportingStartFailure = false
+  private var isReloadRequested = false
 
   open func application(
     _ application: UIApplication,
@@ -34,7 +44,14 @@ open class NitroUIAppDelegate: UIResponder, UIApplicationDelegate, @MainActor Ru
     }
   }
 
-  public func reloadRuntime() {
+  /// Exposed to Objective-C for native code that can't import `RuntimeReloadableAppDelegate`, such as
+  /// an observer of `runtimeDidFailToStartNotification` that calls it on the notification's object.
+  @objc public func reloadRuntime() {
+    // A reload requested while a failed start is reported takes that start's place.
+    if isReportingStartFailure {
+      isReloadRequested = true
+      return
+    }
     // JavaScript calls this, so the old runtime is replaced after the call returns.
     DispatchQueue.main.async {
       if let devLoader = Self.devLoader {
@@ -45,6 +62,12 @@ open class NitroUIAppDelegate: UIResponder, UIApplicationDelegate, @MainActor Ru
       self.runJavaScript()
       self.mountRoots()
     }
+  }
+
+  /// The bytecode a Release build runs at launch and on each reload. Override it to run a file
+  /// other than the embedded `main.hbc`.
+  open func releaseBundleURL() -> URL {
+    Bundle.main.bundleURL.appendingPathComponent("main.hbc")
   }
 
   private func mountRoots() {
@@ -58,15 +81,32 @@ open class NitroUIAppDelegate: UIResponder, UIApplicationDelegate, @MainActor Ru
 
   private func runJavaScript() {
     #if DEBUG
-    let file = "main.js"
-    #else
-    let file = "main.hbc"
-    #endif
-    let url = Bundle.main.bundleURL.appendingPathComponent(file)
+    let url = Bundle.main.bundleURL.appendingPathComponent("main.js")
     do {
       _ = try runtime.runJavaScript(fromFileURL: url, sourceURL: url)
     } catch {
       fatalError("Could not start NitroUI: \(error)")
     }
+    #else
+    while true {
+      let url = releaseBundleURL()
+      do {
+        _ = try runtime.runJavaScript(fromFileURL: url, sourceURL: url)
+        return
+      } catch {
+        // Observers may remove the failed file, so its runtime is released first.
+        runtime = JSRuntime()
+        isReloadRequested = false
+        isReportingStartFailure = true
+        NotificationCenter.default.post(
+          name: Self.runtimeDidFailToStartNotification,
+          object: self,
+          userInfo: [NSURLErrorKey: url, NSUnderlyingErrorKey: error as NSError]
+        )
+        isReportingStartFailure = false
+        guard isReloadRequested else { fatalError("Could not start NitroUI: \(error)") }
+      }
+    }
+    #endif
   }
 }

@@ -88,3 +88,22 @@ into `libNitroUIRuntime.so` and packages the app components as Hermes
 bytecode. Imported PNG and JPEG variants become native bitmap resources;
 SVGs are converted to native VectorDrawable resources at build time. The same JS
 entry point runs on iOS and Android.
+
+## Release bundle and start errors
+
+A Release build runs the embedded bundle at launch and on each reload. To run another file, such as one the app downloaded, override `releaseBundleURL()` in `NitroUIAppDelegate` or `releaseBundleFile()` in `NitroActivity`. Android runs `bundleAsset` when it returns null. Debug builds ignore both.
+
+```swift
+override func releaseBundleURL() -> URL { downloadedBundle ?? super.releaseBundleURL() }
+```
+
+```kotlin
+override fun releaseBundleFile(): File? = downloadedBundle
+```
+
+When that bundle throws while it evaluates, the runtime releases it and reports the error before the app stops:
+
+- iOS posts `NitroUIAppDelegate.runtimeDidFailToStartNotification`, with the bundle under `NSURLErrorKey` and the error under `NSUnderlyingErrorKey`. Its raw name, `NitroUIRuntimeDidFailToStart`, is stable for code that doesn't link `NitroUIRuntime`.
+- Android calls each `NitroStartErrorListener` in `NitroActivity.startErrorListeners`, with a null bundle for `bundleAsset`.
+
+Reloading while the error is reported, with `reloadRuntime()` on iOS or `NitroActivity.reload()` on Android, starts a new runtime instead of stopping. The new runtime asks for the bundle again.
