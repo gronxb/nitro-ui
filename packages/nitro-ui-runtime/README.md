@@ -107,3 +107,7 @@ When that bundle throws while it evaluates, the runtime releases it and reports 
 - Android calls each `NitroStartErrorListener` in `NitroActivity.startErrorListeners`, with a null bundle for `bundleAsset`.
 
 Reloading while the error is reported, with `reloadRuntime()` on iOS or `NitroActivity.reload()` on Android, starts a new runtime instead of stopping. The new runtime asks for the bundle again.
+
+## Mounted windows
+
+On iOS, `NitroUISceneDelegate.rootWindowDidMountNotification` is posted each time a scene shows the root window, with the window as its object.
