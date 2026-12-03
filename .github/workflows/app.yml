@@ -1,174 +1,113 @@
-name: Example app
+name: iOS Simulator performance
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline commit SHA (defaults to the workflow revision)
+        type: string
+      candidate:
+        description: Candidate commit SHA (defaults to the workflow revision)
+        type: string
+      pairs:
+        description: Measured launch pairs
+        type: choice
+        options: ['16', '32', '64']
+        default: '32'
+      positive_control:
+        description: Also double the candidate workload in a separate 16-pair experiment (identical revisions only)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - 'packages/nitro-ui-layout-yoga/**'
+      - 'packages/nitro-ui-layout/**'
+      - 'scripts/performance/ios/**'
+      - '.github/workflows/ios-performance.yml'
 
 permissions:
   contents: read
 
-concurrency:
-  group: example-app-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  BUN_VERSION: 1.4.4
-
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    outputs:
-      android: ${{ steps.select.outputs.android }}
-      ios: ${{ steps.select.outputs.ios }}
-      harness: >-
-        ${{ steps.select.outputs.harness == 'true' && github.actor != 'dependabot[bot]' &&
-            (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - id: select
-        name: Select builds and tests
-        env:
-          FORCE_PUSH: ${{ github.event.forced }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python3 .github/scripts/app-changes.py >> "$GITHUB_OUTPUT"
-
-  ios:
-    name: Build iOS
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
+  compare:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_IOS_PERFORMANCE == 'true'
     runs-on: xcode-27
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - run: bun install --frozen-lockfile
-
-      - name: Build Debug simulator app
-        working-directory: apps/example
-        run: bun run nitro-ui ios --build-only
-
-  android:
-    name: Build Android
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
-      CC: clang
-      CXX: clang++
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.baseline || github.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.candidate || github.sha }}
+      PAIRS: ${{ inputs.pairs || '32' }}
+      CONTROL: ${{ inputs.positive_control || false }}
     steps:
-      - uses: actions/checkout@v7
+      - name: Validate experiment inputs
+        shell: bash
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PAIRS" =~ ^(16|32|64)$ ]]
+          if [[ "$CONTROL" == true && "$BASE_SHA" != "$HEAD_SHA" ]]; then
+            echo "The positive control requires two builds of the same commit." >&2
+            exit 1
+          fi
+
+      - name: Check out benchmark fixture and driver
+        uses: actions/checkout@v7
         with:
-          submodules: recursive
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Check out baseline
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: baseline
+          persist-credentials: false
+      - name: Check out candidate
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.HEAD_SHA }}
+          path: candidate
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.10'
-
-      - name: Install Android build tools
+      - name: Build both Release simulator apps
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'ndk;29.0.14206865' 'cmake;3.22.1'
+          control/scripts/performance/ios/build.sh baseline baseline "$RUNNER_TEMP/Baseline.app"
+          control/scripts/performance/ios/build.sh candidate candidate "$RUNNER_TEMP/Candidate.app"
 
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
+      - name: Boot iPhone 17 with iOS 27.0
+        id: simulator
+        run: |
+          device=$(xcrun simctl create "Nitro UI benchmark" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl bootstatus "$device" -b
 
-      - run: bun install --frozen-lockfile
-
-      - name: Set up Android compiler cache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.20.1
-
-      - name: Run Android runtime unit tests
-        working-directory: apps/example/android
-        run: ./gradlew :runtime:testDebugUnitTest
-
-      - name: Build Debug APK
-        working-directory: apps/example
+      - name: Compare paired launches
         env:
-          CMAKE_C_COMPILER_LAUNCHER: sccache
-          CMAKE_CXX_COMPILER_LAUNCHER: sccache
-          SCCACHE_GHA_ENABLED: 'true'
-        run: bun run android --build-only
-
-      - name: Stage APK and harness metadata
-        if: needs.changes.outputs.harness == 'true'
-        working-directory: apps/example
+          DEVICE: ${{ steps.simulator.outputs.device }}
         run: |
-          metadata=.nitro/android/apks/debug.json
-          apk=$(jq -er '.elements | select(length == 1) | .[0].outputFile' "$metadata")
-          mkdir "$RUNNER_TEMP/harness-apk"
-          cp "$apk" "$RUNNER_TEMP/harness-apk/app.apk"
-          jq '.elements[0].outputFile = ".nitro/android/apks/app.apk"' "$metadata" > "$RUNNER_TEMP/harness-apk/debug.json"
+          compare() {
+            python3 control/scripts/performance/ios/compare.py \
+              --device "$DEVICE" --baseline "$RUNNER_TEMP/Baseline.app" --candidate "$RUNNER_TEMP/Candidate.app" \
+              --baseline-revision "$BASE_SHA" --candidate-revision "$HEAD_SHA" "$@"
+          }
+          compare --pairs "$PAIRS" --output "$RUNNER_TEMP/performance/comparison"
+          cat "$RUNNER_TEMP/performance/comparison/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$CONTROL" == true ]]; then
+            compare --positive-control --pairs 16 --output "$RUNNER_TEMP/performance/positive-control"
+            cat "$RUNNER_TEMP/performance/positive-control/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Upload harness APK and metadata
-        id: upload
-        if: needs.changes.outputs.harness == 'true'
+      - name: Upload measurements
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: harness-apk-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/harness-apk/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          name: ios-performance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance
+          retention-days: 30
+          if-no-files-found: warn
 
-  harness:
-    name: Android functional tests (ADC)
-    needs: [changes, android]
-    if: needs.changes.outputs.harness == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Install harness dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-
-      - name: Download harness APK and metadata
-        uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.android.outputs.artifact_id }}
-          path: apps/example/.nitro/android/apks/
-
-      - name: Install Android Debug Bridge
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" platform-tools
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-      - uses: margelo/adc@09956980c08fe6790198c721fc0a9da500778407 # v0.5.1
-        with:
-          api-key: ${{ secrets.ADC_API_KEY }}
-          name: NitroUI harness ${{ github.run_id }}-${{ github.run_attempt }}
-          command: |
-            cd 'apps/example'
-            bun run test:android --skip-build --device "$ANDROID_SERIAL"
+      - name: Delete simulator
+        if: always() && steps.simulator.outputs.device != ''
+        env:
+          DEVICE: ${{ steps.simulator.outputs.device }}
+        run: xcrun simctl delete "$DEVICE"
