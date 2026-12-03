@@ -107,3 +107,7 @@ When that bundle throws while it evaluates, the runtime releases it and reports 
 - Android calls each `NitroStartErrorListener` in `NitroActivity.startErrorListeners`, with a null bundle for `bundleAsset`.
 
 Reloading while the error is reported, with `reloadRuntime()` on iOS or `NitroActivity.reload()` on Android, starts a new runtime instead of stopping. The new runtime asks for the bundle again.
+
+## Deferred start
+
+On iOS, override `startsRuntimeAtLaunch` to return false when the app should not start its runtime at launch, for example when it launches in the background. Call `startRuntime()` later; scenes that connected before then mount their root when it starts.

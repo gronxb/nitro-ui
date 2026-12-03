@@ -13,7 +13,9 @@ open class NitroUISceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let windowScene = scene as? UIWindowScene else { return }
     NitroUIAppDelegate.devLoader?.bind(to: windowScene)
     // A dev loader runs the JavaScript after the scene connects, and mounts it once it has.
-    if NitroUIAppDelegate.devLoader == nil || RegisterRootCallback.isRegistered {
+    // A deferred runtime mounts the scene when it starts.
+    let hasStartedRuntime = (UIApplication.shared.delegate as? NitroUIAppDelegate)?.hasStartedRuntime ?? true
+    if window == nil, hasStartedRuntime, NitroUIAppDelegate.devLoader == nil || RegisterRootCallback.isRegistered {
       mountRoot(in: windowScene)
     }
   }
