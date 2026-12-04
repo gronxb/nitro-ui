@@ -17,7 +17,9 @@ bun run ios --build-only --release
 bun run android --build-only --release
 ```
 
-Release builds compile React, its reconciler, and the NitroUI renderer to native code with Static Hermes. Xcode links the framework into the iOS app. On Android, the NDK links it into `libNitroUIRuntime.so` for each ABI. App components load from Hermes bytecode on both platforms.
+Release builds compile React, its reconciler, and the NitroUI renderer to native code with Static Hermes. Xcode links the framework into the iOS app. On Android, the NDK links it into `libNitroUIRuntime.so` for each ABI. App components load from Hermes bytecode on both platforms. The framework holds every public entry point of `react` and of the `nitro-ui-*` packages the app depends on, with the packages they import, whatever the app uses from them.
+
+A tool that ships updates to an installed Release build can keep them on its native framework. `bun run nitro-ui framework-id --platform ios|android` prints the ID a Release build of the current sources compiles, and `--json` prints `{ "platform", "id" }`. It depends only on the framework code, so it's the same on any machine and path. `bun run nitro-ui bundle --release --platform <platform> --static-framework-id <id> --output <file>` emits app bytecode that runs on a build whose framework has that ID, and fails when the sources compile another one. Pass `--asset-catalog <directory>` on iOS or `--android-assets-dir <directory>` on Android when the app imports images, as for any release bundle. A running app reads its build's ID with `staticFrameworkId()` from `nitro-ui-core`, which is undefined in a Debug build. Editing app code never changes the ID. Updating `react`, a `nitro-ui-*` package, or the bundler does, and then only a new app build runs the update.
 
 Imported images and fonts become native resources during the build. To open a release on a target, run `bun run ios --device <simulator-UDID> --release` or `bun run android --device <adb-serial> --release`. Store signing and distribution stay with the app's native projects.
 

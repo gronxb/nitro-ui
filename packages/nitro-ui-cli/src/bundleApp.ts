@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path'
 import { bundle } from 'nitro-ui-bundler'
-import { bundleRelease, bundleStaticFramework } from 'nitro-ui-bundler/release'
+import { bundleForStaticFramework, bundleRelease, bundleStaticFramework, staticFrameworkId } from 'nitro-ui-bundler/release'
 import { readAppConfig } from './appConfig'
 import { writeChanged } from './files'
 import { platformSchema } from './upgrade'
@@ -13,10 +13,11 @@ export async function bundleApp(options: {
   assetCatalog: string | undefined
   androidAssetsDirectory: string | undefined
   staticFrameworkOutput?: string
+  staticFrameworkId?: string
   platform: string | undefined
   xcode: boolean
 }): Promise<void> {
-  const { root, release, output, entry, assetCatalog, androidAssetsDirectory, staticFrameworkOutput, xcode } = options
+  const { root, release, output, entry, assetCatalog, androidAssetsDirectory, staticFrameworkOutput, staticFrameworkId: frameworkId, xcode } = options
   const platform = platformSchema.optional().parse(options.platform)
   const config = await readAppConfig(root)
   const entryPath = resolve(root, entry ?? config.entry)
@@ -28,6 +29,7 @@ export async function bundleApp(options: {
     const derivedFiles = process.env.DERIVED_FILE_DIR
     if (directory === undefined || resources === undefined || derivedFiles === undefined) throw new Error('The --xcode option requires an Xcode build environment.')
     if (staticFrameworkOutput !== undefined) throw new Error('Xcode sets the native framework output in DERIVED_FILE_DIR.')
+    if (frameworkId !== undefined) throw new Error('An Xcode build compiles its own static framework, so it takes no --static-framework-id.')
     if (androidAssetsDirectory !== undefined) throw new Error('Select one native asset output: --asset-catalog or --android-assets-dir.')
     const frameworkSource = join(derivedFiles, 'NitroUIFramework.c')
     const assetCatalogPath = join(derivedFiles, 'NitroUIImages.xcassets')
@@ -48,7 +50,12 @@ export async function bundleApp(options: {
   if (assetCatalog !== undefined) assetCatalogPath = resolve(root, assetCatalog)
   let androidAssetsPath: string | undefined
   if (androidAssetsDirectory !== undefined) androidAssetsPath = resolve(root, androidAssetsDirectory)
-  if (staticFrameworkOutput !== undefined) {
+  if (frameworkId !== undefined) {
+    if (release === false || platform === undefined || staticFrameworkOutput !== undefined) {
+      throw new Error('--static-framework-id requires a Release bundle with --platform and no --static-framework-output.')
+    }
+    await bundleForStaticFramework(entryPath, destination, frameworkId, { assetCatalog: assetCatalogPath, androidAssetsDirectory: androidAssetsPath, platform: platform, reactCompiler: reactCompiler, appPlugins: appPlugins })
+  } else if (staticFrameworkOutput !== undefined) {
     if (release === false || platform !== 'android' || androidAssetsPath === undefined || assetCatalogPath !== undefined) {
       throw new Error('--static-framework-output requires an Android Release bundle with --android-assets-dir.')
     }
@@ -59,4 +66,14 @@ export async function bundleApp(options: {
   } else {
     await bundle(entryPath, destination, { assetCatalog: assetCatalogPath, androidAssetsDirectory: androidAssetsPath, platform: platform, reactCompiler: reactCompiler, appPlugins: appPlugins })
   }
+}
+
+/** Prints the ID of the static framework a Release build of the app compiles. */
+export async function printStaticFrameworkId(options: { root: string; entry: string | undefined; platform: string | undefined; json: boolean }): Promise<void> {
+  const platform = platformSchema.parse(options.platform)
+  const config = await readAppConfig(options.root)
+  const entryPath = resolve(options.root, options.entry ?? config.entry)
+  const appPlugins = { root: options.root, entries: config.bundler.plugins }
+  const id = await staticFrameworkId(entryPath, platform, config.reactCompiler, appPlugins)
+  console.log(options.json ? JSON.stringify({ platform: platform, id: id }, undefined, 2) : id)
 }
