@@ -5,7 +5,7 @@ import { spawn } from 'bun'
 import { bundle, type BundleOptions } from './bundle'
 import type { BundlePlatform } from './inlinePlatform'
 import type { AppPlugins } from './plugins'
-import { splitStaticFramework } from './staticFramework'
+import { splitStaticFramework, staticFrameworkId as frameworkId } from './staticFramework'
 
 const compilerFlags = ['-O', '-g0', '-Xes6-block-scoping', '-Xasync-generators']
 
@@ -18,6 +18,14 @@ export function bundleRelease(entry: string, file: string, assetCatalog?: string
 export function bundleStaticFramework(entry: string, file: string, frameworkSource: string, assetsDirectory: string, platform: BundlePlatform = 'ios', reactCompiler?: boolean, appPlugins?: AppPlugins) {
   const assets = platform === 'ios' ? { assetCatalog: assetsDirectory } : { androidAssetsDirectory: assetsDirectory }
   return buildRelease(entry, file, { ...assets, mode: 'production', platform: platform, reactCompiler: reactCompiler, appPlugins: appPlugins }, frameworkSource)
+}
+
+/**
+ * The ID {@linkcode bundleStaticFramework} gives the native framework of an app with this entry, which the app's bytecode
+ * checks before it starts. App code doesn't change it, so this doesn't build the app.
+ */
+export function staticFrameworkId(entry: string, platform: BundlePlatform = 'ios', reactCompiler?: boolean, appPlugins?: AppPlugins) {
+  return frameworkId(entry, { mode: 'production', platform: platform, reactCompiler: reactCompiler, appPlugins: appPlugins })
 }
 
 async function compile(compiler: string, flags: string[], directory: string) {

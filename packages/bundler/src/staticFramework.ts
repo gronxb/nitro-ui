@@ -189,7 +189,25 @@ function chunkFactories(chunks: OutputChunk[]): string {
   return factories.join(',\n')
 }
 
-export async function splitStaticFramework(entry: string, options: BundleOptions) {
+export function splitStaticFramework(entry: string, options: BundleOptions) {
+  return buildStaticFramework(entry, options, [])
+}
+
+/**
+ * The ID {@linkcode splitStaticFramework} gives the framework of an app with this entry. App code doesn't change the
+ * framework, so this builds it with an empty module in the entry's place.
+ */
+export async function staticFrameworkId(entry: string, options: BundleOptions): Promise<string> {
+  const empty = join(dirname(entry), '\0nitro-ui-framework-id.js')
+  const app: Plugin = {
+    name: 'nitro-ui-static-framework-id',
+    resolveId: (source) => (source === empty ? empty : null),
+    load: (id) => (id === empty ? 'export {}\n' : null),
+  }
+  return (await buildStaticFramework(empty, options, [app])).id
+}
+
+async function buildStaticFramework(entry: string, options: BundleOptions, entryPlugins: Plugin[]) {
   const roots = new Set<string>()
   const input = buildOptions(entry, options)
   const collectRoots = collectFrameworkRoots(roots)
@@ -199,7 +217,7 @@ export async function splitStaticFramework(entry: string, options: BundleOptions
     ...input,
     // Module paths in the output are relative to it, so the framework ID doesn't depend on where the build runs.
     cwd: project.root,
-    plugins: [surface, input.plugins, collectRoots],
+    plugins: [...entryPlugins, surface, input.plugins, collectRoots],
     write: false,
     output: {
       format: 'cjs',
@@ -242,6 +260,7 @@ function start(factories, entry) {
   const assignExports = hasExports ? 'var NitroExample = ' : ''
   const returnExports = hasExports ? 'return ' : ''
   return {
+    id: fingerprint,
     framework: `(function () {\n${frameworkCode}\nglobalThis.__nitroUIFramework = { id: ${id}, start: start }\n})()\n`,
     app: `${assignExports}(function () {
   const framework = globalThis.__nitroUIFramework
