@@ -17,8 +17,9 @@ export interface HeroVideo {
  * the page's orange and white in the page's background, done with blend modes
  * so the browser does the work every frame.
  *
- * The page opens on the small poster. The clip itself starts loading only once
- * the page has finished loading and the browser is idle, and its sharp first
+ * The page opens on the small poster. The clip itself starts loading once the
+ * page has finished loading and the browser is idle, or earlier if a pointer
+ * is already over its hero, and its sharp first
  * frame then replaces the poster. It plays, muted and looping, only while a
  * mouse or pen pointer is over its hero, and pauses where it is when the
  * pointer leaves or the tab is hidden. With reduced motion it never plays.
@@ -87,7 +88,14 @@ export function TintedVideo({ video }: { video: HeroVideo }) {
       if (element.paused) element.currentTime = 0
     }
     element.addEventListener('loadeddata', showFirstFrame, { once: true })
+    // play() starts the download on its own. load() after it would reset the
+    // clip and stop it under a pointer that has already entered, which is likely
+    // on a reload in Safari, where the clip is cached and the pointer is already
+    // over the hero. So load at most once, and never after play().
+    let loadStarted = false
     const load = () => {
+      if (loadStarted) return
+      loadStarted = true
       element.preload = 'auto'
       element.load()
     }
@@ -110,7 +118,9 @@ export function TintedVideo({ video }: { video: HeroVideo }) {
 
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
     const play = () => {
-      if (!reduce.matches && !document.hidden) element.play().catch(() => {})
+      if (reduce.matches || document.hidden) return
+      loadStarted = true
+      element.play().catch(() => {})
     }
     const pause = () => element.pause()
     // A tap fires enter and leave back to back, so only a hovering pointer plays the clip.
@@ -145,6 +155,8 @@ export function TintedVideo({ video }: { video: HeroVideo }) {
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('pageshow', onPageShow)
     reduce.addEventListener('change', pause)
+    // A pointer that entered before this effect ran fires no pointerenter for it.
+    if (hero.matches(':hover')) play()
     return () => {
       window.removeEventListener('load', startLoading)
       cancel()

@@ -42,6 +42,8 @@ final class ErrorNotification: NSObject {
         button.transform = .identity
       }
     } else {
+      // Size the new labels first, so only the pill resizes.
+      content.layoutIfNeeded()
       UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
         window.layoutIfNeeded()
       }

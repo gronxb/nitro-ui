@@ -88,3 +88,28 @@ into `libNitroUIRuntime.so` and packages the app components as Hermes
 bytecode. Imported PNG and JPEG variants become native bitmap resources;
 SVGs are converted to native VectorDrawable resources at build time. The same JS
 entry point runs on iOS and Android.
+
+## Release bundle and start errors
+
+A Release build runs the embedded bundle at launch and on each reload. To run another file, such as one the app downloaded, override `releaseBundleURL()` in `NitroUIAppDelegate` or `releaseBundleFile()` in `NitroActivity`. Android runs `bundleAsset` when it returns null. Debug builds ignore both.
+
+```swift
+override func releaseBundleURL() -> URL { downloadedBundle ?? super.releaseBundleURL() }
+```
+
+```kotlin
+override fun releaseBundleFile(): File? = downloadedBundle
+```
+
+When that bundle throws while it evaluates, the runtime releases it and reports the error:
+
+- iOS posts `NitroUIAppDelegate.runtimeDidFailToStartNotification`, with the bundle under `NSURLErrorKey` and the error under `NSUnderlyingErrorKey`.
+- Android calls each `NitroStartErrorListener` in `NitroActivity.startErrorListeners`, with a null bundle for `bundleAsset`. The list outlives each Activity, so add a listener once, such as in `Application.onCreate`.
+
+Without a reload, the app stops as before. To recover in the same process, such as with the previous download, stop choosing the failed bundle and reload on the main thread before your handler returns: post `NitroUIAppDelegate.reloadRuntimeNotification` on iOS, or call `activity.reloadRuntime()` on Android. The reload takes the failed start's place and asks for the bundle again, so a handler that keeps choosing the failed bundle reloads forever.
+
+```kotlin
+NitroActivity.startErrorListeners += NitroStartErrorListener { activity, bundle, _ ->
+  if (bundle != null && forget(bundle)) activity.reloadRuntime()
+}
+```

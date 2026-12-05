@@ -3,9 +3,11 @@ package com.margelo.nitroui.runtime
 import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.os.HandlerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.doOnLayout
 import androidx.fragment.app.FragmentContainerView
@@ -14,6 +16,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import com.margelo.nitro.renderer.AndroidHost
 import com.margelo.nitro.renderer.HybridApplication
+import java.io.File
 
 /** Hosts a JS application whose runtime survives Activity recreation. */
 open class NitroActivity : AppCompatActivity() {
@@ -22,6 +25,8 @@ open class NitroActivity : AppCompatActivity() {
   private val reloadOnStart = LifecycleEventObserver { _, event ->
     if (event == Lifecycle.Event.ON_START) reload()
   }
+  private var reloadPending = false
+  private val reloads = HandlerCompat.createAsync(Looper.getMainLooper())
 
   override fun onCreate(savedInstanceState: Bundle?) {
     val splashScreen = installSplashScreen()
@@ -60,14 +65,42 @@ open class NitroActivity : AppCompatActivity() {
     if (BuildConfig.DEBUG) DevServerStart.start(this) else startBundled()
   }
 
+  protected open fun releaseBundleFile(): File? = null
+
   private fun startBundled() {
     session.close()
+    val bundle = releaseBundleFile()
     val runtime = JSRuntime(this)
     session.runtime = runtime
-    runtime.evaluateAsset(applicationContext.assets, bundleAsset)
+    try {
+      evaluate(runtime, bundle)
+    } catch (error: Exception) {
+      session.close()
+      reloadPending = false
+      for (listener in startErrorListeners.toList()) listener.onStartError(this, bundle, error)
+      if (!reloadPending) throw error
+      reloadPending = false
+      startBundled()
+      return
+    }
     val window = HybridApplication.createWindow()
     session.window = window
     window.makeKeyAndVisible()
+  }
+
+  private fun evaluate(runtime: JSRuntime, bundle: File?) {
+    if (bundle == null) runtime.evaluateAsset(applicationContext.assets, bundleAsset)
+    else runtime.evaluateFile(bundle.absolutePath)
+  }
+
+  fun reloadRuntime() {
+    reloadPending = true
+    reloads.post {
+      if (reloadPending) {
+        reloadPending = false
+        reload()
+      }
+    }
   }
 
   private fun reload() {
@@ -102,5 +135,9 @@ open class NitroActivity : AppCompatActivity() {
   override fun onLowMemory() {
     super.onLowMemory()
     session.runtime?.handleMemoryPressure()
+  }
+
+  companion object {
+    val startErrorListeners: MutableList<NitroStartErrorListener> = mutableListOf()
   }
 }

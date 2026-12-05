@@ -1,0 +1,18 @@
+name: Notify NitroUI triage about a PR
+run-name: Triage PR ${{ github.event.number }}
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review, closed]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Identify the pull request for triage
+        env:
+          NUMBER: ${{ github.event.number }}
+        run: echo "Received pull request $NUMBER"

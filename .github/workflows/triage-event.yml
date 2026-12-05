@@ -1,0 +1,74 @@
+name: Dispatch NitroUI triage
+
+on:
+  issues:
+    types: [opened, edited, reopened, closed]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Notify NitroUI triage about a PR, Runtime PR review, Example app, Platform builds, TypeScript]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'margelo/nitro-ui' &&
+      (github.event_name != 'issue_comment' ||
+      (github.event.comment.user.type != 'Bot' &&
+      !(github.event.comment.user.login == 'hannojg' &&
+      contains(github.event.comment.body, '<!-- nitroui-triage:')))) &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('[".github/workflows/triage-pr.yml",".github/workflows/app.yml",".github/workflows/platforms.yml",".github/workflows/typecheck.yml"]'), github.event.workflow_run.path)) ||
+      (github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.path == '.github/workflows/review-runtime.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'triage-runtime'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Resolve the item number
+        id: item
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_PATH: ${{ github.event.workflow_run.path }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          number="$ISSUE_NUMBER"
+          if [[ "$SOURCE_EVENT" == workflow_dispatch ]]; then
+            pattern='^Runtime PR ([1-9][0-9]*) at [0-9a-f]{40} on [0-9a-f]{40} \((focus|launch|scenario)\)( \[[0-9a-f]{64}\])?$'
+            [[ "$RUN_TITLE" =~ $pattern ]]
+            number="${BASH_REMATCH[1]}"
+          elif [[ "$SOURCE_EVENT" == pull_request && "$SOURCE_PATH" != .github/workflows/triage-pr.yml ]]; then
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            runs=$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f event=pull_request -f head_sha="$HEAD_SHA" -F per_page=100)
+            if jq -e 'any(.[].workflow_runs[]; .status != "completed")' <<< "$runs" >/dev/null; then exit 0; fi
+            owner=${HEAD_REPO%%/*}
+            pulls=$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main -f head="$owner:$HEAD_BRANCH" -F per_page=100)
+            number=$(jq -r --arg sha "$HEAD_SHA" --arg repo "$HEAD_REPO" --arg branch "$HEAD_BRANCH" '[.[][] | select(.head.sha == $sha and .head.repo.full_name == $repo and .head.ref == $branch)] | if length == 1 then .[0].number else empty end' <<< "$pulls")
+            if [[ -z "$number" ]]; then exit 0; fi
+          elif [[ "$SOURCE_EVENT" == pull_request ]]; then
+            [[ "$RUN_TITLE" =~ ^Triage\ PR\ ([1-9][0-9]*)$ ]]
+            number="${BASH_REMATCH[1]}"
+            source=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '[.head.repo.full_name, .head.ref] | @tsv')
+            [[ "$source" == "$HEAD_REPO"$'\t'"$HEAD_BRANCH" ]]
+          fi
+          [[ "$number" =~ ^[1-9][0-9]*$ ]]
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - name: Send the item number to the private triage workflow
+        if: steps.item.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.TRIAGE_DISPATCH_TOKEN }}
+          NUMBER: ${{ steps.item.outputs.number }}
+        run: gh workflow run live-triage.yml --repo margelo/nitro-ui-triage --ref main -f number="$NUMBER"

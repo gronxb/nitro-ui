@@ -49,6 +49,17 @@ val supportedAbis = abiList.split(",")
 val buildDirectory = configDirectory.resolve("runtime-build")
 layout.buildDirectory.set(buildDirectory)
 
+// The predictive back tests run on Android 14 with Robolectric 4.15.1.
+val robolectricSdk = configurations.create("robolectricSdk") {
+  isCanBeConsumed = false
+  isTransitive = false
+}
+val robolectricSdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
+val prepareRobolectricSdk = tasks.register<Sync>("prepareRobolectricSdk") {
+  from(robolectricSdk)
+  into(robolectricSdkDirectory)
+}
+
 android {
   namespace = "com.margelo.nitroui.runtime"
   compileSdk = 36
@@ -75,8 +86,8 @@ android {
   }
   testOptions.unitTests.isIncludeAndroidResources = true
   testOptions.unitTests.all {
-    // Resolve the instrumented SDK from the same Maven Central endpoint as Gradle.
-    it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    it.inputs.files(prepareRobolectricSdk)
+    it.systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile)
   }
   externalNativeBuild {
     cmake {
@@ -135,6 +146,7 @@ for (directory in moduleDirectories) {
 dependencies {
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.robolectric:robolectric:4.15.1")
+  robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
   api("androidx.appcompat:appcompat:1.8.0")
   api("androidx.fragment:fragment-ktx:1.8.9")
   implementation("androidx.annotation:annotation:1.9.1")

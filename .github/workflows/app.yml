@@ -61,6 +61,13 @@ jobs:
         working-directory: apps/example
         run: bun run nitro-ui ios --build-only
 
+      - name: Run iOS functional tests
+        working-directory: apps/example
+        run: |
+          device=$(xcrun simctl create "Nitro UI Harness" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-0)
+          trap 'xcrun simctl delete "$device"' EXIT
+          bun run test:ios --skip-build --device "$device"
+
   android:
     name: Build Android
     outputs:
@@ -103,10 +110,6 @@ jobs:
         with:
           version: v0.20.1
 
-      - name: Run Android runtime unit tests
-        working-directory: apps/example/android
-        run: ./gradlew :runtime:testDebugUnitTest
-
       - name: Build Debug APK
         working-directory: apps/example
         env:
@@ -135,6 +138,41 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+  android-unit-tests:
+    name: Android unit tests (JUnit)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check out Hermes Java sources
+        run: git submodule update --init --depth 1 packages/nitro-hermes/hermes
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'ndk;29.0.14206865' 'cmake;3.22.1'
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run prepare-native
+
+      - name: Run Android runtime unit tests
+        working-directory: apps/example/android
+        run: ./gradlew :runtime:testDebugUnitTest
 
   harness:
     name: Android functional tests (ADC)
