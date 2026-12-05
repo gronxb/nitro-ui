@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { URL } from 'node:url'
-import { build, type OutputChunk, type Plugin } from 'rolldown'
+import { build, type OutputChunk, type Plugin, type ResolvedId } from 'rolldown'
 import { buildOptions } from './buildOptions'
 import type { BundleOptions } from './bundle'
 
@@ -12,6 +12,7 @@ import type { BundleOptions } from './bundle'
 const frameworkPackageNames = ['react', 'nitro-ui-core', 'nitro-ui-navigation', 'nitro-ui-renderer', 'nitro-ui-runtime']
 const frameworkPackages = /^(?:react|nitro-ui-(?:core|navigation|renderer|runtime))(?:\/|$)/
 const surfaceId = '\0nitro-ui-framework-surface'
+const jsxRuntime = 'react/jsx-runtime'
 
 type Manifest = { dependencies: string[]; subpaths: string[] }
 
@@ -80,7 +81,8 @@ async function frameworkEntryPoints(root: string, dependencies: Set<string>): Pr
     if (file === undefined) continue
     for (const subpath of (await readManifest(file)).subpaths.sort(compareCodeUnits)) specifiers.push(subpath === '.' ? name : `${name}${subpath.slice(1)}`)
   }
-  return specifiers
+  // The JSX transform puts its runtime's import ahead of the entry's imports, so the surface imports it first too.
+  return specifiers.sort((a, b) => Number(b === jsxRuntime) - Number(a === jsxRuntime))
 }
 
 /** Where an import can go in the entry: after its hashbang and directive prologue, which must come first. */
@@ -97,35 +99,54 @@ function importOffset(code: string, program: { hashbang?: { end: number } | null
   return offset
 }
 
+function exactly(text: string): RegExp {
+  return new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`)
+}
+
+/** Some entry points hold only types or other files that aren't code. */
+function isScript(resolved: ResolvedId | null): resolved is ResolvedId {
+  return resolved !== null && !resolved.external && /\.[cm]?[jt]sx?$/.test(resolved.id)
+}
+
 /**
  * Keeps every export of the framework's entry points, whatever the app imports, so app code never changes the
  * framework or its ID. The entry imports this module before its own imports, so the framework's modules come in its
  * order. For each entry point, one app module re-exports all of it and another its namespace, so the framework exports
- * each binding and the namespace to the app. The condition is never true, so nothing evaluates because of it, and the
- * modules escape into a global, so the bundler keeps all of them.
+ * each binding and the namespace to the app, and requires it, so the framework also exports it to `require` calls.
+ * The condition is never true, so nothing evaluates because of it, and the modules escape into a global, so the bundler
+ * keeps all of them.
+ *
+ * A `require` of an entry point, such as the code Nitrogen generates calling `require('nitro-core')`, gets its ES module
+ * too, so the framework holds one copy of each package, not a CommonJS copy beside it.
  */
 function frameworkSurface(entry: string, specifiers: string[]): Plugin {
   const modules = new Map<string, string>()
+  const scripts = new Set<string>()
   let entryId: string | undefined
   return {
     name: 'nitro-ui-static-framework-surface',
     async buildStart() {
       entryId = (await this.resolve(entry, undefined, { isEntry: true }))?.id
       modules.clear()
+      scripts.clear()
       for (const [index, specifier] of specifiers.entries()) {
-        // Some entry points hold only types or other files that aren't code.
-        const resolved = await this.resolve(specifier, entryId)
-        if (resolved === null || resolved.external || !/\.[cm]?[jt]sx?$/.test(resolved.id)) continue
+        if (!isScript(await this.resolve(specifier, entryId))) continue
         const source = JSON.stringify(specifier)
         modules.set(`${surfaceId}:${index}`, `export * from ${source}\n`)
         modules.set(`${surfaceId}:${index}:namespace`, `export * as namespace from ${source}\n`)
+        scripts.add(specifier)
       }
-      const required = [...modules.keys()].map((id) => `require(${JSON.stringify(id)})`).join(', ')
+      const sources = [...[...modules.keys()].map((id) => JSON.stringify(id)), ...[...scripts].map((specifier) => JSON.stringify(specifier))]
+      const required = sources.map((source) => `require(${source})`).join(', ')
       modules.set(surfaceId, `if (globalThis.__nitroUIFrameworkExports === true) globalThis.__nitroUIFrameworkExports = [${required}]\nexport {}\n`)
     },
     resolveId: {
-      filter: { id: /^\0nitro-ui-framework-surface/ },
-      handler: (source) => source,
+      filter: { id: [/^\0nitro-ui-framework-surface/, ...specifiers.map((specifier) => exactly(specifier))] },
+      handler(source, importer, options) {
+        if (source.startsWith(surfaceId)) return source
+        if (options.kind !== 'require-call' || !scripts.has(source)) return null
+        return this.resolve(source, importer, { ...options, kind: 'import-statement', skipSelf: true })
+      },
     },
     load: {
       filter: { id: /^\0nitro-ui-framework-surface/ },
